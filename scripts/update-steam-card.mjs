@@ -40,6 +40,35 @@ function escapeXml(value) {
   })[character]);
 }
 
+function imageDataUri(bytes) {
+  const mime = bytes.subarray(0, 6).toString('ascii').match(/^GIF8[79]a$/) ? 'image/gif'
+    : bytes.subarray(0, 8).equals(Buffer.from([137, 80, 78, 71, 13, 10, 26, 10])) ? 'image/png'
+    : bytes[0] === 0xff && bytes[1] === 0xd8 ? 'image/jpeg'
+    : bytes.subarray(0, 4).toString() === 'RIFF' && bytes.subarray(8, 12).toString() === 'WEBP' ? 'image/webp' : null;
+  if (!mime) throw new Error('Steam avatar did not return a supported image');
+  return `data:${mime};base64,${bytes.toString('base64')}`;
+}
+
+async function restoreEquippedAvatar(svg, equipped) {
+  const avatarPattern = /<image\b(?=[^>]*\bx="20")(?=[^>]*\by="36")[^>]*\/>/;
+  const original = svg.match(avatarPattern)?.[0];
+  if (!original) throw new Error('Steam card avatar element was not found');
+  const avatarPath = equipped.response?.animated_avatar?.image_small;
+  let bytes;
+  if (avatarPath) {
+    if (!/^items\/[\w/.-]+$/.test(avatarPath)) throw new Error('Invalid equipped avatar path');
+    // The public card service still uses a legacy CDN that returns 404 for newer avatars.
+    bytes = await request(`https://shared.akamai.steamstatic.com/community_assets/images/${avatarPath}`, 'bytes');
+  } else {
+    const embedded = original.match(/\bhref="data:image\/[^;]+;base64,([^"]+)"/)?.[1];
+    if (!embedded) throw new Error('Steam card has no avatar image');
+    bytes = Buffer.from(embedded, 'base64');
+  }
+  // Validate before saving, so an upstream placeholder cannot overwrite the last good card.
+  const uri = imageDataUri(bytes);
+  if (!/\bhref="[^"]*"/.test(original)) throw new Error('Steam card avatar has no image source');
+  return svg.replace(avatarPattern, image => image.replace(/\bhref="[^"]*"/, `href="${uri}"`).replace(/[ \t]+(?=\r?$)/gm, ''));
+}
 function parseRecentGame(data) {
   const games = data.response?.games;
   if (games === undefined) return null;
@@ -122,6 +151,7 @@ if (recentGame && !isPlaying) {
 } else if (!recentGame) {
   console.log('No public recent game was found; keeping the upstream game display.');
 }
+svg = await restoreEquippedAvatar(svg, equipped);
 await mkdir(new URL('assets/', root), { recursive: true });
 const output = new URL('assets/steam-card.svg', root);
 const temporary = new URL('assets/steam-card.svg.tmp', root);
